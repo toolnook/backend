@@ -1,5 +1,5 @@
 /**
- * Circuit-breaker implementation for the Streamline API Gateway.
+ * Circuit-breaker implementation for the Toolnook gateway.
  *
  * The circuit breaker protects upstream services from cascading
  * failures.  It has three states:

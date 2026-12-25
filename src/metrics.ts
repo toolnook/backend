@@ -1,5 +1,5 @@
 /**
- * Prometheus-format metrics collector for the Streamline API Gateway.
+ * Prometheus-format metrics collector for the Toolnook gateway.
  *
  * Tracks request counts, response time, rate-limit rejections, and
  * circuit-breaker state.  Exposes them via the `/metrics` endpoint in

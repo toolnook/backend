@@ -1,5 +1,5 @@
 /**
- * Structured JSON logger for the Streamline API Gateway.
+ * Structured JSON logger for the Toolnook gateway.
  *
  * Emits one JSON object per log line so logs can be ingested by
  * structured-log collectors (Loki, Elasticsearch, etc.).

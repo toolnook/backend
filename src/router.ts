@@ -1,5 +1,5 @@
 /**
- * Request router for the Streamline API Gateway.
+ * Request router for the Toolnook gateway.
  *
  * Matches incoming requests against configured routes using
  * path-based and header-based rules.

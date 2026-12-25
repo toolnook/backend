@@ -1,5 +1,5 @@
 /**
- * Core type definitions for the Streamline API Gateway.
+ * Core type definitions for the Toolnook gateway.
  *
  * These interfaces describe route configuration, upstream service
  * definitions, and middleware options that the gateway uses to
@@ -40,12 +40,27 @@ export interface RouteConfig {
   headers?: HeaderMatch[];
   /** Upstream services to proxy to (round-robin if more than one). */
   upstreams: Upstream[];
+  /** Remove `path` from the URL before forwarding (default false). */
+  stripPrefix?: boolean;
+  /** Largest request body to forward, in bytes (default 2 MiB). */
+  maxBodyBytes?: number;
+  /** Answer this route from Stellar Horizon instead of `upstreams`. */
+  horizon?: HorizonRouteConfig;
   /** Rate-limiting options for this route. */
   rateLimit?: RateLimitConfig;
   /** Circuit-breaker options for this route. */
   circuitBreaker?: CircuitBreakerConfig;
   /** Whether request/response logging is enabled for this route (default true). */
   logging?: boolean;
+}
+
+/** A route served by the caching Horizon client. */
+export interface HorizonRouteConfig {
+  network: 'public' | 'testnet';
+  /** Horizon address; defaults to SDF's server for the network. */
+  url?: string;
+  /** How long to reuse an answer, in ms (default 5000). */
+  cacheTtl?: number;
 }
 
 /** Token-bucket rate-limit configuration. */

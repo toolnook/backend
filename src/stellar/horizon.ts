@@ -1,17 +1,13 @@
 /**
- * Horizon API client for the Stellar Horizon Gateway.
+ * Horizon client behind the gateway's `horizon` routes.
  *
- * Wraps Stellar Horizon REST endpoints with response caching,
- * automatic retry on rate-limit (429), and network-aware
- * configuration (public/testnet passphrase validation).
- *
- * This is the core differentiator: the gateway doesn't just
- * proxy generic HTTP — it understands Horizon's API surface
- * and adds intelligent caching for idempotent queries.
+ * Caches successful reads for a short time, shares one upstream request
+ * between identical concurrent ones, and waits and retries when Horizon
+ * rate-limits or is briefly unavailable.
  */
 
-import { request as httpRequest, Agent } from 'http';
-import { RequestOptions } from 'https';
+import * as http from 'http';
+import * as https from 'https';
 
 /** Stellar network passphrases (from stellar-base). */
 export const NETWORK_PASSPHRASES = {
@@ -38,8 +34,32 @@ const CACHEABLE_PATHS = [
   '/accounts',
 ];
 
-/** Default TTL for cached responses (in ms). */
-const DEFAULT_CACHE_TTL = 10_000;
+/** Default TTL for cached responses (in ms): about one ledger close. */
+const DEFAULT_CACHE_TTL = 5_000;
+const DEFAULT_MAX_ENTRIES = 1_000;
+const DEFAULT_TIMEOUT = 15_000;
+const MAX_RETRY_DELAY = 10_000;
+const RETRY_STATUSES = new Set([429, 502, 503, 504]);
+
+export interface HorizonResponse {
+  body: string;
+  statusCode: number;
+  headers: Record<string, string | string[] | undefined>;
+  /** Whether the answer came from the cache. */
+  cached: boolean;
+}
+
+export interface HorizonOptions {
+  baseUrl: string;
+  network?: StellarNetwork;
+  passphrase?: string;
+  cacheTtl?: number;
+  maxEntries?: number;
+  maxRetries?: number;
+  timeout?: number;
+  /** Replaced in tests so retries do not really wait. */
+  sleep?: (ms: number) => Promise<void>;
+}
 
 /**
  * Horizon client with caching and network validation.
@@ -48,21 +68,29 @@ export class HorizonClient {
   private readonly baseUrl: string;
   private readonly network: StellarNetwork;
   private readonly passphrase: string;
-  private cache: Map<string, CacheEntry> = new Map();
-  private cacheTtl: number;
-  private httpAgent: Agent;
+  private readonly cache: Map<string, CacheEntry> = new Map();
+  private readonly inFlight: Map<string, Promise<HorizonResponse>> = new Map();
+  private readonly cacheTtl: number;
+  private readonly maxEntries: number;
+  private readonly maxRetries: number;
+  private readonly timeout: number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly transport: typeof http | typeof https;
+  private readonly agent: http.Agent;
 
-  constructor(opts: {
-    baseUrl: string;
-    network?: StellarNetwork;
-    passphrase?: string;
-    cacheTtl?: number;
-  }) {
+  constructor(opts: HorizonOptions) {
     this.baseUrl = opts.baseUrl.replace(/\/$/, '');
     this.network = opts.network ?? 'public';
     this.passphrase = opts.passphrase ?? NETWORK_PASSPHRASES[this.network];
     this.cacheTtl = opts.cacheTtl ?? DEFAULT_CACHE_TTL;
-    this.httpAgent = new Agent({ keepAlive: true, maxSockets: 20 });
+    this.maxEntries = opts.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    this.maxRetries = opts.maxRetries ?? 2;
+    this.timeout = opts.timeout ?? DEFAULT_TIMEOUT;
+    this.sleep = opts.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+    // The agent has to match the scheme: an http agent refuses https URLs.
+    const secure = new URL(this.baseUrl).protocol === 'https:';
+    this.transport = secure ? https : http;
+    this.agent = new this.transport.Agent({ keepAlive: true, maxSockets: 20 });
 
     // Validate passphrase matches network
     if (this.passphrase !== NETWORK_PASSPHRASES[this.network]) {
@@ -82,51 +110,100 @@ export class HorizonClient {
   getBaseUrl(): string { return this.baseUrl; }
 
   /**
-   * Fetch a path from Horizon, using cache for idempotent GETs.
-   *
-   * @returns The response body and headers.
+   * Fetch a path from Horizon, from the cache when it holds a fresh answer.
    */
-  async fetch(path: string): Promise<{ body: string; statusCode: number; headers: Record<string, string | string[] | undefined> }> {
-    // Check cache for cacheable paths
-    if (this.isCacheable(path)) {
-      const cached = this.cache.get(path);
-      if (cached && cached.expiresAt > Date.now()) {
-        return { body: cached.body, statusCode: 200, headers: cached.headers };
-      }
+  async fetch(path: string): Promise<HorizonResponse> {
+    const url = this.resolve(path);
+    const key = url.pathname + url.search;
+    const cacheable = this.isCacheable(url.pathname);
+    if (!cacheable) return this.fetchWithRetry(url);
+
+    const cached = this.cache.get(key);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { body: cached.body, statusCode: 200, headers: cached.headers, cached: true };
     }
 
-    const url = new URL(path, this.baseUrl);
+    const waiting = this.inFlight.get(key);
+    if (waiting) return waiting;
 
+    const request = this.fetchWithRetry(url)
+      .then((response) => {
+        if (response.statusCode === 200) this.store(key, response);
+        return response;
+      })
+      .finally(() => this.inFlight.delete(key));
+    this.inFlight.set(key, request);
+    return request;
+  }
+
+  /** Build the URL and make sure the path cannot point at another host. */
+  private resolve(path: string): URL {
+    const url = new URL(this.baseUrl + (path.startsWith('/') ? path : `/${path}`));
+    if (url.origin !== new URL(this.baseUrl).origin) {
+      throw new Error('Path leaves the Horizon host');
+    }
+    return url;
+  }
+
+  private async fetchWithRetry(url: URL): Promise<HorizonResponse> {
+    for (let attempt = 0; ; attempt++) {
+      const last = attempt >= this.maxRetries;
+      try {
+        const response = await this.request(url);
+        if (last || !RETRY_STATUSES.has(response.statusCode)) return response;
+        const seconds = Number(response.headers['retry-after']);
+        const delay = seconds > 0 ? seconds * 1000 : 500 * 2 ** attempt;
+        await this.sleep(Math.min(delay, MAX_RETRY_DELAY));
+      } catch (error) {
+        if (last) throw error;
+        await this.sleep(500 * 2 ** attempt);
+      }
+    }
+  }
+
+  private request(url: URL): Promise<HorizonResponse> {
     return new Promise((resolve, reject) => {
-      const options: RequestOptions = {
-        hostname: url.hostname,
-        port: url.port || (url.protocol === 'https:' ? 443 : 80),
-        path: url.pathname + url.search,
-        method: 'GET',
-        agent: this.httpAgent,
-        headers: { 'Accept': 'application/hal+json' },
-      };
-
-      const proto = url.protocol === 'https:' ? require('https') : require('http');
-      const req = proto.request(options, (res: any) => {
-        let body = '';
-        res.on('data', (chunk: Buffer) => { body += chunk.toString(); });
-        res.on('end', () => {
-          // Cache successful responses
-          if (res.statusCode === 200 && this.isCacheable(path)) {
-            this.cache.set(path, {
-              body,
+      const req = this.transport.request(
+        url,
+        { method: 'GET', agent: this.agent, headers: { accept: 'application/hal+json' } },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('error', reject);
+          res.on('end', () =>
+            resolve({
+              // Joined before decoding: a character can span two chunks.
+              body: Buffer.concat(chunks).toString('utf-8'),
+              statusCode: res.statusCode ?? 502,
               headers: res.headers,
-              expiresAt: Date.now() + this.cacheTtl,
-            });
-          }
-          resolve({ body, statusCode: res.statusCode ?? 500, headers: res.headers });
-        });
-      });
-
+              cached: false,
+            }),
+          );
+        },
+      );
+      req.setTimeout(this.timeout, () => req.destroy(new Error('Horizon timed out')));
       req.on('error', reject);
       req.end();
     });
+  }
+
+  private store(key: string, response: HorizonResponse): void {
+    // A Map keeps insertion order, so the first key is the oldest entry.
+    this.cache.delete(key);
+    if (this.cache.size >= this.maxEntries) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) this.cache.delete(oldest);
+    }
+    this.cache.set(key, {
+      body: response.body,
+      headers: response.headers,
+      expiresAt: Date.now() + this.cacheTtl,
+    });
+  }
+
+  /** Close idle connections. */
+  close(): void {
+    this.agent.destroy();
   }
 
   /**
@@ -213,8 +290,10 @@ export function isValidTransactionHash(hash: string): boolean {
  * Format an amount in stroops (1 XLM = 10,000,000 stroops) to XLM.
  */
 export function stroopsToXlm(stroops: string | number): string {
-  const value = typeof stroops === 'string' ? parseInt(stroops, 10) : stroops;
-  return (value / 10_000_000).toFixed(7);
+  // BigInt, because amounts above 2^53 stroops do not fit in a number.
+  const value = BigInt(stroops);
+  const digits = (value < 0n ? -value : value).toString().padStart(8, '0');
+  return `${value < 0n ? '-' : ''}${digits.slice(0, -7)}.${digits.slice(-7)}`;
 }
 
 /**
