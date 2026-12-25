@@ -1,5 +1,5 @@
 /**
- * Token-bucket rate limiter for the Streamline API Gateway.
+ * Token-bucket rate limiter for the Toolnook gateway.
  *
  * Each bucket has a fixed capacity and refills at a constant rate.
  * When a request arrives one token is consumed; if the bucket is

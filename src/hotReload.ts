@@ -1,5 +1,5 @@
 /**
- * Config hot-reload for the Streamline API Gateway.
+ * Config hot-reload for the Toolnook gateway.
  *
  * Watches the config file for changes and notifies a callback so
  * the running server can swap routes and middleware without a

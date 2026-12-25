@@ -1,23 +1,24 @@
 /**
- * Reverse-proxy handler for the Streamline API Gateway.
+ * Reverse-proxy handler for the Toolnook gateway.
  *
  * Forwards the incoming request to a matched upstream service,
  * streaming the response back to the client.  Includes simple
  * round-robin load balancing when a route has multiple upstreams.
  */
 
-import { request as httpRequest, Agent } from 'http';
+import * as http from 'http';
+import * as https from 'https';
 import type { RouteConfig, Upstream } from './types';
 import type { Logger } from './logger';
 
 /** Per-route round-robin index. */
 const rrIndex: Map<string, number> = new Map();
 
-/** Reusable HTTP agent for connection pooling. */
-const agent = new Agent({
-  keepAlive: true,
-  maxSockets: 50,
-});
+/** One pool per scheme: an http agent cannot open https connections. */
+const agents = {
+  'http:': new http.Agent({ keepAlive: true, maxSockets: 50 }),
+  'https:': new https.Agent({ keepAlive: true, maxSockets: 50 }),
+};
 
 /** Options passed to the proxy handler. */
 export interface ProxyOptions {
@@ -51,6 +52,20 @@ export function selectUpstream(route: RouteConfig): Upstream {
 }
 
 /**
+ * Work out the upstream URL, keeping the client from choosing the host.
+ */
+export function targetFor(route: RouteConfig, upstream: Upstream, requestUrl: string): URL {
+  const base = new URL(upstream.url);
+  // Only the path and query are taken, so "//host/x" cannot redirect us.
+  let path = requestUrl.startsWith('/') ? requestUrl : `/${requestUrl}`;
+  if (route.stripPrefix && path.startsWith(route.path)) {
+    path = path.slice(route.path.length);
+    if (!path.startsWith('/')) path = `/${path}`;
+  }
+  return new URL(base.origin + base.pathname.replace(/\/$/, '') + path);
+}
+
+/**
  * Forward the incoming request to the selected upstream and pipe
  * the response back to the client.
  *
@@ -61,24 +76,33 @@ export function proxyRequest(opts: ProxyOptions): Promise<ProxyResult> {
   const { route, logger, req, res } = opts;
   const upstream = selectUpstream(route);
   const start = Date.now();
+  const limit = route.maxBodyBytes ?? Infinity;
+
+  if (Number(req.headers['content-length'] ?? 0) > limit) {
+    return Promise.resolve(refuseBody(res, upstream.name, start));
+  }
 
   return new Promise((resolve) => {
-    const targetUrl = new URL(req.url ?? '/', upstream.url);
+    const targetUrl = targetFor(route, upstream, req.url ?? '/');
     const method = req.method ?? 'GET';
 
     const headers = { ...req.headers };
     // Forward the original host as X-Forwarded-Host
     headers['x-forwarded-host'] = headers.host ?? '';
-    headers['x-forwarded-for'] = (headers['x-forwarded-for'] as string ?? '') + (req.socket.remoteAddress ?? '');
+    headers.host = targetUrl.host;
+    headers['x-forwarded-for'] = [headers['x-forwarded-for'], req.socket.remoteAddress]
+      .filter(Boolean)
+      .join(', ');
 
-    const proxyReq = httpRequest(
+    const secure = targetUrl.protocol === 'https:';
+    const proxyReq = (secure ? https : http).request(
       {
         method,
         hostname: targetUrl.hostname,
-        port: targetUrl.port || (targetUrl.protocol === 'https:' ? 443 : 80),
+        port: targetUrl.port || (secure ? 443 : 80),
         path: targetUrl.pathname + targetUrl.search,
         headers,
-        agent,
+        agent: secure ? agents['https:'] : agents['http:'],
         timeout: upstream.timeout ?? 30000,
       },
       (proxyRes) => {
@@ -138,9 +162,30 @@ export function proxyRequest(opts: ProxyOptions): Promise<ProxyResult> {
       });
     });
 
+    // A chunked body has no declared length, so count it as it passes.
+    let received = 0;
+    req.on('data', (chunk: Buffer) => {
+      received += chunk.length;
+      if (received > limit && !res.headersSent) {
+        req.unpipe(proxyReq);
+        resolve(refuseBody(res, upstream.name, start));
+        proxyReq.destroy();
+      }
+    });
+
     // Pipe the request body to the upstream
     req.pipe(proxyReq);
   });
+}
+
+function refuseBody(
+  res: import('http').ServerResponse,
+  upstream: string,
+  start: number,
+): ProxyResult {
+  res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
+  res.end(JSON.stringify({ error: 'Request body too large' }));
+  return { statusCode: 413, upstream, durationMs: Date.now() - start };
 }
 
 /** Reset the round-robin index (for testing). */

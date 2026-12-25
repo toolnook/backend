@@ -1,5 +1,5 @@
 /**
- * Health-check endpoint for the Streamline API Gateway.
+ * Health-check endpoint for the Toolnook gateway.
  *
  * Returns a JSON status indicating the gateway is alive and
  * optionally the state of each configured route (circuit state).

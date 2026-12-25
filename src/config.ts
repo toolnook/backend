@@ -1,5 +1,5 @@
 /**
- * Configuration loader for the Streamline API Gateway.
+ * Configuration loader for the Toolnook gateway.
  *
  * Reads a YAML config file, validates it, applies defaults, and
  * returns a strongly-typed `GatewayConfig` object.
@@ -7,7 +7,7 @@
 
 import { readFileSync, existsSync } from 'fs';
 import { parse } from 'yaml';
-import type { GatewayConfig, RouteConfig } from './types';
+import type { GatewayConfig, HorizonRouteConfig, RouteConfig } from './types';
 
 /** Default values applied when the config omits a field. */
 const DEFAULTS = {
@@ -15,6 +15,7 @@ const DEFAULTS = {
   healthCheckPath: '/health',
   metricsPath: '/metrics',
   logging: true,
+  maxBodyBytes: 2 * 1024 * 1024,
 };
 
 /**
@@ -92,11 +93,12 @@ function parseRoutes(raw: unknown): RouteConfig[] {
     if (typeof route.path !== 'string' || route.path.length === 0) {
       throw new Error(`Route "${route.id}" must have a non-empty "path"`);
     }
-    if (!Array.isArray(route.upstreams) || route.upstreams.length === 0) {
+    const horizon = parseHorizon(route.id, route.horizon);
+    if (!horizon && (!Array.isArray(route.upstreams) || route.upstreams.length === 0)) {
       throw new Error(`Route "${route.id}" must have at least one upstream`);
     }
 
-    const upstreams = route.upstreams.map((u: Record<string, unknown>, j: number) => {
+    const upstreams = ((horizon ? [] : route.upstreams) as Record<string, unknown>[]).map((u: Record<string, unknown>, j: number) => {
       if (typeof u.name !== 'string' || u.name.length === 0) {
         throw new Error(`Route "${route.id}" upstream ${j} must have a "name"`);
       }
@@ -118,11 +120,30 @@ function parseRoutes(raw: unknown): RouteConfig[] {
       methods: Array.isArray(route.methods) ? route.methods as string[] : [],
       headers: Array.isArray(route.headers) ? route.headers as RouteConfig['headers'] : undefined,
       upstreams,
+      stripPrefix: route.stripPrefix === true,
+      maxBodyBytes: typeof route.maxBodyBytes === 'number' ? route.maxBodyBytes : DEFAULTS.maxBodyBytes,
+      horizon,
       rateLimit: route.rateLimit as RouteConfig['rateLimit'] ?? undefined,
       circuitBreaker: route.circuitBreaker as RouteConfig['circuitBreaker'] ?? undefined,
       logging: typeof route.logging === 'boolean' ? route.logging : true,
     };
   });
+}
+
+/** Validate a route's `horizon` block. */
+function parseHorizon(id: string, raw: unknown): HorizonRouteConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const { network, url, cacheTtl } = raw as Record<string, unknown>;
+  if (network !== 'public' && network !== 'testnet') {
+    throw new Error(`Route "${id}" horizon.network must be "public" or "testnet"`);
+  }
+  if (url !== undefined && (typeof url !== 'string' || !/^https?:\/\//.test(url))) {
+    throw new Error(`Route "${id}" horizon.url must be an http(s) address`);
+  }
+  if (cacheTtl !== undefined && (typeof cacheTtl !== 'number' || cacheTtl < 0)) {
+    throw new Error(`Route "${id}" horizon.cacheTtl must be a number of milliseconds`);
+  }
+  return { network, url: url as string | undefined, cacheTtl: cacheTtl as number | undefined };
 }
 
 /**

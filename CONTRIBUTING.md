@@ -62,6 +62,7 @@ npm test
 
 - [ ] Tests pass (`npm test`)
 - [ ] Build passes (`npm run build`)
+- [ ] For changes to routes or the config: `npm run e2e` passes, with the other two repositories checked out beside this one
 - [ ] Commit messages are descriptive
 - [ ] No `console.log` left in code (use the Logger)
 - [ ] Documentation updated if behaviour changes

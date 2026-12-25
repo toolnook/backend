@@ -1,19 +1,11 @@
-# Toolnook Backend — Stellar Horizon Gateway Configuration
-#
-# Copy to config.yaml and edit for your environment.
+# A Stellar gateway: cached Horizon reads and Soroban RPC behind one address.
+# Copy to config.yaml and edit.
 
 port: 8080
-host: 0.0.0.0
+host: 127.0.0.1   # use 0.0.0.0 only behind something that handles sign-in
 logging: true
 
-# Stellar network configuration
-stellar:
-  network: public              # public or testnet
-  horizonUrl: https://horizon.stellar.org
-  sorobanUrl: https://soroban-rpc.stellar.org
-  cacheTtl: 10000              # cache Horizon GET responses for 10 seconds
-
-# Global rate limit — keep under Horizon's limits
+# Per client address
 globalRateLimit:
   capacity: 100
   refillRate: 50
@@ -22,44 +14,33 @@ healthCheckPath: /health
 metricsPath: /metrics
 
 routes:
-  # Stellar Horizon — proxy with rate limiting and circuit breaker
-  - id: horizon
-    path: /
-    pathPrefix: true
-    methods: [GET]
-    upstreams:
-      - name: stellar-horizon
-        url: https://horizon.stellar.org
-        timeout: 30000
-    rateLimit:
-      capacity: 50
-      refillRate: 25
-      key: ip
+  # GET http://127.0.0.1:8080/horizon/testnet/accounts/G...
+  - id: horizon-testnet
+    path: /horizon/testnet
+    horizon:
+      network: testnet
+      cacheTtl: 5000        # ms; a new ledger closes about every 5 seconds
     circuitBreaker:
       threshold: 5
       resetTimeout: 30000
-      failureStatuses: [500, 502, 503, 504]
-    logging: true
 
-  # Soroban RPC — separate circuit breaker for smart contract calls
-  - id: soroban
-    path: /soroban
-    pathPrefix: true
+  - id: horizon-public
+    path: /horizon/public
+    horizon:
+      network: public
+    circuitBreaker:
+      threshold: 5
+      resetTimeout: 30000
+
+  # POST http://127.0.0.1:8080/rpc/testnet
+  - id: rpc-testnet
+    path: /rpc/testnet
     methods: [POST]
+    stripPrefix: true
+    maxBodyBytes: 262144
     upstreams:
-      - name: soroban-rpc
-        url: https://soroban-rpc.stellar.org
+      - name: soroban-testnet
+        url: https://soroban-testnet.stellar.org
     circuitBreaker:
       threshold: 3
       resetTimeout: 15000
-
-  # Local Horizon instance (for development)
-  - id: local-horizon
-    path: /local
-    pathPrefix: true
-    upstreams:
-      - name: local-horizon
-        url: http://localhost:8000
-    rateLimit:
-      capacity: 100
-      refillRate: 50

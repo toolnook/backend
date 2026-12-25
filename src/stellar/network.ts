@@ -13,9 +13,9 @@ export const HORIZON_URLS: Record<StellarNetwork, string> = {
   testnet: 'https://horizon-testnet.stellar.org',
 };
 
-/** Soroban RPC endpoints per network. */
+/** Soroban RPC endpoints. SDF runs none for the public network; this is a community one. */
 export const SOROBAN_URLS: Record<StellarNetwork, string> = {
-  public: 'https://soroban-rpc.stellar.org',
+  public: 'https://mainnet.sorobanrpc.com',
   testnet: 'https://soroban-testnet.stellar.org',
 };
 

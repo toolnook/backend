@@ -1,6 +1,6 @@
 ---
 name: Feature Request
-about: Suggest a new feature for Streamline
+about: Suggest a new feature for Toolnook Backend
 title: "[FEATURE] "
 labels: enhancement
 ---

@@ -1,5 +1,5 @@
 /**
- * HTTP server for the Streamline API Gateway.
+ * HTTP server for the Toolnook gateway.
  *
  * Ties together the router, proxy, rate limiter, circuit breaker,
  * metrics, and logging into a single request-handling pipeline.
@@ -13,7 +13,10 @@ import { RateLimiter } from './rateLimiter';
 import { CircuitBreakerManager, isFailureStatus } from './circuitBreaker';
 import { MetricsCollector } from './metrics';
 import { Logger } from './logger';
-import { proxyRequest } from './proxy';
+import { proxyRequest, ProxyResult } from './proxy';
+import { serveHorizon } from './horizonRoute';
+import { HorizonClient } from './stellar/horizon';
+import { HORIZON_URLS } from './stellar/network';
 import { handleHealthCheck } from './healthCheck';
 import { HotReloader } from './hotReload';
 
@@ -32,6 +35,7 @@ export class GatewayServer {
   private rateLimiters: Map<string, RateLimiter> = new Map();
   private globalRateLimiter: RateLimiter | null = null;
   private hotReloader: HotReloader | null = null;
+  private horizonClients: Map<string, HorizonClient> = new Map();
   private startTime: number;
   private shuttingDown: boolean = false;
 
@@ -42,6 +46,7 @@ export class GatewayServer {
     this.breaker = new CircuitBreakerManager();
     this.metrics = new MetricsCollector();
     this.startTime = Date.now();
+    this.buildHorizonClients();
 
     // Set up per-route rate limiters
     for (const route of this.config.routes) {
@@ -152,7 +157,7 @@ export class GatewayServer {
     }
 
     // Proxy the request
-    const result = await proxyRequest({ route, logger: this.logger, req, res });
+    const result = await this.forward(route, req, res);
 
     // Record metrics
     this.metrics.recordRequest(route.id, result.statusCode, result.durationMs);
@@ -178,12 +183,36 @@ export class GatewayServer {
     }
   }
 
+  private forward(route: RouteConfig, req: IncomingMessage, res: ServerResponse): Promise<ProxyResult> {
+    const horizon = this.horizonClients.get(route.id);
+    return horizon
+      ? serveHorizon({ route, client: horizon, logger: this.logger, req, res })
+      : proxyRequest({ route, logger: this.logger, req, res });
+  }
+
+  private buildHorizonClients(): void {
+    for (const client of this.horizonClients.values()) client.close();
+    this.horizonClients.clear();
+    for (const { id, horizon } of this.config.routes) {
+      if (!horizon) continue;
+      this.horizonClients.set(
+        id,
+        new HorizonClient({
+          baseUrl: horizon.url ?? HORIZON_URLS[horizon.network],
+          network: horizon.network,
+          cacheTtl: horizon.cacheTtl,
+        }),
+      );
+    }
+  }
+
   /**
    * Hot-reload the configuration without restarting the server.
    */
   reloadConfig(newConfig: GatewayConfig): void {
     this.config = newConfig;
     this.router.updateRoutes(newConfig.routes);
+    this.buildHorizonClients();
 
     // Rebuild rate limiters
     this.rateLimiters.clear();
@@ -224,6 +253,7 @@ export class GatewayServer {
       if (this.hotReloader) {
         this.hotReloader.stop();
       }
+      for (const client of this.horizonClients.values()) client.close();
       if (this.server) {
         this.server.close(() => {
           this.logger.info('Server stopped');

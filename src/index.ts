@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 /**
- * Streamline API Gateway — entry point.
+ * Toolnook gateway — entry point.
  *
  * Reads a YAML config from argv or the `GATEWAY_CONFIG` env var,
  * creates the server, and starts listening.
