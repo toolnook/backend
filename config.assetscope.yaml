@@ -1,4 +1,5 @@
-# Local AssetScope integration: browser UI -> gateway -> snapshot API.
+# AssetScope on one machine: browser -> gateway -> dashboard, API and Horizon.
+# There is no sign-in, so keep it on localhost.
 
 port: 8080
 host: 127.0.0.1
@@ -10,12 +11,13 @@ metricsPath: /metrics
 routes:
   - id: assetscope-api
     path: /api/assetscope
-    pathPrefix: true
     methods: [GET, POST]
+    maxBodyBytes: 2097152
     upstreams:
       - name: contracts-assetscope-api
         url: http://127.0.0.1:8091
-        timeout: 10000
+        # Reading a long payment history takes many Horizon pages.
+        timeout: 120000
     rateLimit:
       capacity: 30
       refillRate: 10
@@ -24,9 +26,20 @@ routes:
       threshold: 5
       resetTimeout: 15000
 
+  # The Contracts API reads the network through these two routes, so every
+  # check shares one cache and one place that respects Horizon's rate limits.
+  - id: horizon-testnet
+    path: /horizon/testnet
+    horizon:
+      network: testnet
+
+  - id: horizon-public
+    path: /horizon/public
+    horizon:
+      network: public
+
   - id: assetscope-frontend
     path: /
-    pathPrefix: true
     methods: [GET]
     upstreams:
       - name: assetscope-dashboard
