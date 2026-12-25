@@ -2,15 +2,13 @@
 
 # Toolnook Backend
 
-**The API gateway for AssetScope.** The gateway routes browser requests to the issuer snapshot API and dashboard, with rate limiting, health checks, and upstream failure handling.
+**A small gateway in front of Stellar Horizon and Soroban RPC.** Apps that read the network ask the same questions many times and run into rate limits. This gateway answers repeats from a short cache, waits and retries when Horizon asks it to, and stops calling a server that is down.
 
-[Read the beginner-friendly guide](https://toolnook.github.io/backend/) · [Browse all Toolnook projects](https://github.com/toolnook)
+It is also the entry point of AssetScope, which checks an issuer's mints against the bank statement. The checks themselves live in [toolnook/contracts](https://github.com/toolnook/contracts) and the pages in [toolnook/frontend](https://github.com/toolnook/frontend).
 
-## What does it do?
+> **Status:** early. It has no sign-in, so keep it on localhost or behind something that does.
 
-The gateway is the entry point for the AssetScope dashboard. It serves the UI from the Frontend service and forwards `/api/assetscope/*` requests to the Contracts snapshot API. The underlying data and calculation code stays in the Contracts repository; this service does not duplicate that business logic.
-
-## Try it locally
+## Try it
 
 You need Node.js 18 or newer.
 
@@ -23,46 +21,49 @@ cp config.example.yaml config.yaml
 npm start
 ```
 
-The server reads `config.yaml`. Start with `config.example.yaml` and choose `public` or `testnet` deliberately so your app uses the intended Stellar network.
+```bash
+curl -i 'http://127.0.0.1:8080/horizon/testnet/ledgers?limit=1&order=desc'
+curl -i 'http://127.0.0.1:8080/horizon/testnet/ledgers?limit=1&order=desc'   # x-cache: HIT
+```
 
-## Run the integrated AssetScope app locally
+## What it does
 
-Start the three services in separate terminals. The gateway config binds to localhost and expects the other two services on their documented local ports.
+| | |
+| --- | --- |
+| **Horizon routes** | `horizon: { network: testnet }` serves Horizon's read API under a path. Successful answers are reused for `cacheTtl` ms, identical requests at the same moment share one call, and 429 and 5xx answers are retried after the delay Horizon asks for. |
+| **Proxy routes** | `upstreams` forwards to any HTTP or HTTPS server, such as Soroban RPC. `stripPrefix` removes the route's path and `maxBodyBytes` refuses large bodies. |
+| **Rate limits** | A token bucket per client address, path or header, for one route or all of them. |
+| **Circuit breaker** | After `threshold` failures a route answers 503 at once, and tries again after `resetTimeout` ms. |
+| **Operations** | `/health`, Prometheus metrics at `/metrics`, JSON logs, and reload when the config file changes. |
+
+[`config.example.yaml`](config.example.yaml) shows each option. Horizon routes accept GET only, so transactions cannot be submitted through them, and streaming is not supported.
+
+## Run AssetScope
+
+Clone the three repositories side by side, then start one service in each terminal:
 
 ```bash
-# Terminal 1: Contracts API
-cd ../contracts
+# 1. The checks. They read Horizon through the gateway.
+cd contracts
 python3 -m pip install -e .
-asset-scope-api --host 127.0.0.1 --port 8091
+TOOLNOOK_HORIZON_TESTNET_URL=http://127.0.0.1:8080/horizon/testnet \
+TOOLNOOK_HORIZON_PUBLIC_URL=http://127.0.0.1:8080/horizon/public \
+  asset-scope-api
 
-# Terminal 2: Frontend dashboard
-cd ../frontend
-go run ./cmd/assetscope --addr 127.0.0.1:8090
+# 2. The pages
+cd frontend
+go run ./cmd/assetscope
 
-# Terminal 3: Backend gateway
-cd ../backend
-npm ci
-npm run build
+# 3. The gateway
+cd backend
+npm ci && npm run build
 npm start -- config.assetscope.yaml
 ```
 
-Open `http://127.0.0.1:8080`. The browser sends the three CSV snapshots through the gateway to the Contracts API. This local prototype has no authentication; keep it bound to localhost and do not expose it to the public internet.
+Open <http://127.0.0.1:8080/issuance.html>.
 
-## Concepts in plain language
+To see it without a real asset, `npm run e2e` starts all three against a stand-in for Horizon and checks the result. With `KEEP=1` it stays up so you can click around.
 
-| Term | Meaning |
-| --- | --- |
-| Horizon | Stellar's HTTP API for network data such as accounts and payments. |
-| Cache | A short-lived saved response, so identical reads do not need to be fetched again immediately. |
-| Rate limit | A cap on how quickly requests are sent. |
-| Circuit breaker | A pause after repeated upstream failures, allowing a struggling service time to recover. |
-| Soroban RPC | An API used to interact with Soroban smart contracts. |
+## Contribute
 
-## Explore and contribute
-
-- [Project guide and configuration examples](https://toolnook.github.io/backend/)
-- [Source code](https://github.com/toolnook/backend)
-- [Report a problem](https://github.com/toolnook/backend/issues)
-- [Contribution guide](CONTRIBUTING.md)
-
-Run the test suite with `npm test`. This project is open source under the [MIT License](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md). [MIT License](LICENSE)

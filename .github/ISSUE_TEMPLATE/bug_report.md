@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a bug in Streamline
+about: Report a bug in Toolnook Backend
 title: "[BUG] "
 labels: bug
 ---
@@ -27,7 +27,7 @@ What actually happened.
 
 ## Environment
 
-- Streamline version:
+- Toolnook Backend version:
 - Node.js version:
 - OS:
 - Config file (if relevant, redact secrets):
